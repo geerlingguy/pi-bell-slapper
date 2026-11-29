@@ -30,7 +30,7 @@ case "${VERSION_CODENAME:-}" in
   *) die "Raspberry Pi OS ${VERSION_CODENAME:-unknown} is not supported (use Trixie or Bookworm)." ;;
 esac
 
-PACKAGES=(python3 python3-rpi-lgpio ffmpeg alsa-utils python3-imapclient python3-yaml)
+PACKAGES=(python3 python3-rpi-lgpio ffmpeg alsa-utils python3-imapclient python3-yaml iw)
 installed=$(dpkg-query -W -f='${db:Status-Abbrev}\n' "${PACKAGES[@]}" 2>/dev/null | grep -c '^ii' || true)
 if [ "$installed" -ne ${#PACKAGES[@]} ]; then
   echo "Installing packages..."
@@ -44,7 +44,8 @@ fi
 echo "Installing app to $APP_DIR..."
 rm -rf "$APP_DIR"
 install -d "$APP_DIR/web"
-install -m 755 server.py email_check.py "$APP_DIR/"
+install -m 755 server.py email_check.py belltop "$APP_DIR/"
+ln -sf "$APP_DIR/belltop" /usr/local/bin/belltop
 install -m 644 ding.wav "$APP_DIR/"
 install -m 644 web/* "$APP_DIR/web/"
 

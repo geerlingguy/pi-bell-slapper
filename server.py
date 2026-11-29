@@ -2,6 +2,7 @@
 """Pi Bell Slapper web UI and HTTP API. Uses only the Python standard library."""
 
 import argparse
+import collections
 import gzip
 import json
 import logging
@@ -60,7 +61,13 @@ class DingStats:
     def __init__(self):
         self.lock = threading.Lock()
         self.hours = {}
+        self.recent = collections.deque(maxlen=20)  # Latest ding requests, for belltop
         threading.Thread(target=self._load_journal, daemon=True).start()
+
+    def record(self, count, sound, source, client, when=None):
+        with self.lock:
+            self.recent.append({'time': int(when or time.time()), 'count': count, 'sound': bool(sound),
+                                'source': source, 'client': client})
 
     def add(self, count=1, when=None):
         hour = int((when or time.time()) // 3600) * 3600
@@ -82,8 +89,11 @@ class DingStats:
         except (OSError, subprocess.SubprocessError) as e:
             log.warning('Could not read past dings from the journal: %s', e)
             return
-        for match in re.finditer(r'^(\d+)\.\d+ .*?: Ding: count=(\d+)', out, re.MULTILINE):
-            self.add(int(match[2]), int(match[1]))
+        pattern = r'^(\d+)\.\d+ .*?: Ding: count=(\d+) \S+ sound=(\d) source=(\S+) client=(\S+)'
+        for match in re.finditer(pattern, out, re.MULTILINE):
+            when, count = int(match[1]), int(match[2])
+            self.add(count, when)
+            self.record(count, match[3] == '1', match[4], match[5], when)
 
 
 class Bell:
@@ -124,7 +134,8 @@ class Bell:
                 self.queue.task_done()
 
     def _run(self, count, interval, sound, source):
-        log.info('Ding: count=%d interval=%.2f sound=%d %s', count, interval, bool(sound), source)
+        log.info('Ding: count=%d interval=%.2f sound=%d source=%s client=%s', count, interval, bool(sound), *source)
+        self.stats.record(count, sound, *source)
         for i in range(count):
             gap = max(MIN_INTERVAL, interval) if i else MIN_INTERVAL
             time.sleep(max(0.0, self.last + gap - time.monotonic()))
@@ -330,7 +341,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'queued': app['bell'].pending(), 'settings': app['settings'].get(),
                                    'sounds': app['sounds'].list(), 'volume': get_volume()})
         if self.url_path == '/api/stats':
-            return self.send_json({'hourly': app['stats'].hourly()})
+            stats = app['stats']
+            with stats.lock:
+                recent = list(stats.recent)
+            return self.send_json({'hourly': stats.hourly(), 'queued': app['bell'].pending(), 'recent': recent})
         if self.url_path in STATIC:
             return self.send_static(self.url_path)
         raise ApiError(404, 'Not found.')
@@ -366,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == 'DELETE' and path.startswith('/api/sounds/'):
             name = path[len('/api/sounds/'):]
             app['sounds'].delete(name)
-            log.info('Sound deleted: name=%s %s', name, self.source())
+            log.info('Sound deleted: name=%s source=%s client=%s', name, *self.source())
             return self.send_json({'sounds': app['sounds'].list(), 'settings': app['settings'].get()})
         raise ApiError(404, 'Not found.')
 
@@ -383,12 +397,12 @@ class Handler(BaseHTTPRequestHandler):
             name = sounds.add(self.query.get('name', ''), self.rfile.read(length))
         finally:
             sounds.upload_lock.release()
-        log.info('Sound uploaded: name=%s %s', name, self.source())
+        log.info('Sound uploaded: name=%s source=%s client=%s', name, *self.source())
         return self.send_json({'name': name, 'sounds': sounds.list()}, 201)
 
     def source(self):
-        """Where a request came from: browsers send an Origin header with POSTs, API clients usually don't."""
-        return f"source={'web' if self.headers.get('Origin') else 'api'} client={self.client_address[0]}"
+        """(source, client): browsers send an Origin header with POSTs, API clients usually don't."""
+        return ('web' if self.headers.get('Origin') else 'api', self.client_address[0])
 
     def log_request(self, code='-', size='-'):
         pass  # Skip per-request access logs to save SD card writes; events are logged instead.

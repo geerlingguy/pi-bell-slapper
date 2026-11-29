@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""belltop: a btop-style terminal dashboard for the Pi Bell Slapper. Press q to quit, r to refresh."""
+
+import argparse
+import curses
+import json
+import locale
+import os
+import socket
+import subprocess
+import time
+import urllib.request
+from datetime import datetime
+
+BARS = ' ▁▂▃▄▅▆▇█'
+SLOW_EVERY = 30  # Seconds between the costlier checks (journal, iw).
+HOURS = 12  # Hours shown in the graph.
+
+
+def read(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+class Collector:
+    def __init__(self, url):
+        self.url = url
+        self.cpu_prev = None
+        self.slow_at = 0
+        self.data = {}
+
+    def cpu_percent(self):
+        fields = [int(x) for x in read('/proc/stat').split('\n', 1)[0].split()[1:]]
+        idle, total = fields[3] + fields[4], sum(fields)
+        prev, self.cpu_prev = self.cpu_prev, (idle, total)
+        if not prev or total == prev[1]:
+            return 0.0
+        return 100 * (1 - (idle - prev[0]) / (total - prev[1]))
+
+    def collect(self):
+        d = self.data
+        d['cpu'] = self.cpu_percent()
+        d['load'] = read('/proc/loadavg').split()[:3]
+        mem = {line.split(':')[0]: int(line.split()[1]) for line in read('/proc/meminfo').splitlines()}
+        d['mem_total'], d['mem_used'] = mem['MemTotal'], mem['MemTotal'] - mem['MemAvailable']
+        temp = read('/sys/class/thermal/thermal_zone0/temp').strip()
+        d['temp'] = int(temp) / 1000 if temp else None
+        d['uptime'] = float(read('/proc/uptime').split()[0])
+        # /proc/net/wireless: "wlan0: status link level noise ..."
+        wifi = [line.split() for line in read('/proc/net/wireless').splitlines() if ':' in line]
+        d['signal'] = float(wifi[0][3].rstrip('.')) if wifi else None
+        try:
+            with urllib.request.urlopen(self.url, timeout=3) as r:  # nosec B310
+                d['stats'], d['stats_error'] = json.load(r), None
+        except (OSError, ValueError) as e:
+            d['stats'], d['stats_error'] = None, str(e)
+        d['services'] = {name: run('systemctl', 'show', name, '-p', 'ActiveState', '--value')
+                         for name in ('bell-slapper', 'bell-slapper-email')}
+        if time.monotonic() >= self.slow_at:
+            self.slow_at = time.monotonic() + SLOW_EVERY
+            d['email_log'] = run('journalctl', '-u', 'bell-slapper-email', '-n', '1', '-o', 'cat', '-q')
+            ssid = [line.split(':', 1)[1].strip() for line in run('iw', 'dev', 'wlan0', 'link').splitlines()
+                    if line.strip().startswith('SSID:')]
+            d['ssid'] = ssid[0] if ssid else None
+        return d
+
+
+class Screen:
+    def __init__(self, win):
+        self.win = win
+        curses.curs_set(0)
+        curses.use_default_colors()
+        for i, color in enumerate((curses.COLOR_CYAN, curses.COLOR_GREEN, curses.COLOR_YELLOW,
+                                   curses.COLOR_RED, curses.COLOR_BLUE), start=1):
+            curses.init_pair(i, color, -1)
+        self.cyan, self.green, self.yellow, self.red, self.blue = (curses.color_pair(i) for i in range(1, 6))
+
+    def put(self, y, x, text, attr=0):
+        h, w = self.win.getmaxyx()
+        if 0 <= y < h and x < w:
+            try:
+                self.win.addstr(y, x, text[:max(0, w - x)], attr)
+            except curses.error:
+                pass  # Writing the bottom-right cell moves the cursor off-screen; the text is still drawn.
+
+    def box(self, y, x, h, w, title):
+        self.put(y, x, '╭' + '─' * (w - 2) + '╮', self.cyan)
+        for row in range(y + 1, y + h - 1):
+            self.put(row, x, '│', self.cyan)
+            self.put(row, x + w - 1, '│', self.cyan)
+        self.put(y + h - 1, x, '╰' + '─' * (w - 2) + '╯', self.cyan)
+        self.put(y, x + 2, f' {title} ', self.cyan | curses.A_BOLD)
+
+    def meter(self, y, x, width, pct):
+        filled = int(width * min(max(pct, 0), 100) / 100)
+        color = self.green if pct < 60 else self.yellow if pct < 85 else self.red
+        self.put(y, x, '■' * filled, color)
+        self.put(y, x + filled, '■' * (width - filled), curses.A_DIM)
+
+    def draw(self, d, interval):
+        self.win.erase()
+        h, w = self.win.getmaxyx()
+        if h < 20 or w < 60:
+            self.put(0, 0, f'belltop needs at least 60x20 (now {w}x{h})', self.red)
+            self.win.refresh()
+            return
+        up = int(d['uptime'])
+        header = (f" {socket.gethostname()}  up {up // 86400}d {up % 86400 // 3600}h {up % 3600 // 60}m  "
+                  f"{datetime.now():%H:%M:%S}  every {interval:g}s ")
+        self.put(0, 1, 'belltop', self.cyan | curses.A_BOLD)
+        self.put(0, w - len(header) - 1, header, curses.A_DIM)
+        graph_h = max(3, h - 20)
+        self.draw_system(d, w)
+        self.draw_graph(d, w, graph_h)
+        self.draw_bottom(d, h, w, 11 + graph_h)
+        self.win.refresh()
+
+    def draw_system(self, d, w):
+        self.box(1, 0, 6, w, 'system')
+        meter_w = max(10, w - 42)
+        self.put(2, 2, 'CPU')
+        self.meter(2, 7, meter_w, d['cpu'])
+        self.put(2, 8 + meter_w, f"{d['cpu']:5.1f}%  load {' '.join(d['load'])}")
+        mem_pct = 100 * d['mem_used'] / d['mem_total']
+        self.put(3, 2, 'MEM')
+        self.meter(3, 7, meter_w, mem_pct)
+        self.put(3, 8 + meter_w, f"{mem_pct:5.1f}%  {d['mem_used'] // 1024}/{d['mem_total'] // 1024} MiB")
+        temp = f"{d['temp']:.1f}°C" if d['temp'] is not None else 'n/a'
+        self.put(4, 2, f'Temp {temp}')
+        if d['signal'] is not None:
+            sig = d['signal']
+            color = self.green if sig > -60 else self.yellow if sig > -72 else self.red
+            self.put(4, 18, f"WiFi {d.get('ssid') or '?'}  ")
+            self.put(4, 25 + len(d.get('ssid') or '?'), f'{sig:.0f} dBm', color)
+        else:
+            self.put(4, 18, 'WiFi not connected', self.red)
+
+    def draw_graph(self, d, w, graph_h):
+        stats = d['stats'] or {}
+        hourly = stats.get('hourly', [])[-HOURS:]
+        total = sum(n for _, n in hourly)
+        self.box(7, 0, graph_h + 4, w, f'dings per hour · {total} in {HOURS}h · queued {stats.get("queued", "?")}')
+        if d['stats_error']:
+            self.put(8, 2, f"Bell server unreachable: {d['stats_error']}", self.red)
+        elif hourly:
+            peak = max(n for _, n in hourly) or 1
+            col_w = max(1, (w - 4) // len(hourly))
+            for i, (start, n) in enumerate(hourly):
+                eighths = round(n / peak * graph_h * 8)
+                for row in range(graph_h):
+                    level = min(8, max(0, eighths - row * 8))
+                    if level:
+                        self.put(8 + graph_h - 1 - row, 2 + i * col_w, BARS[level] * max(1, col_w - 1), self.blue)
+                if i % 3 == 0:
+                    self.put(8 + graph_h, 2 + i * col_w, datetime.fromtimestamp(start).strftime('%-I%p').lower())
+            self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
+
+    def draw_bottom(self, d, h, w, top):
+        stats = d['stats'] or {}
+        rows = h - top
+        left_w = min(40, w // 2)
+        self.box(top, 0, rows, left_w, 'services')
+        for i, (name, state) in enumerate(d['services'].items()):
+            color = {'active': self.green, 'activating': self.yellow, 'reloading': self.yellow}.get(state, self.red)
+            self.put(top + 1 + i, 2, '●', color)
+            self.put(top + 1 + i, 4, f'{name:<20}{state or "unknown"}')
+        self.put(top + 4, 2, 'email checker:', curses.A_DIM)
+        self.put(top + 5, 2, (d.get('email_log') or 'no log lines')[:left_w - 4])
+
+        self.box(top, left_w, rows, w - left_w, 'recent dings')
+        recent = sorted(stats.get('recent', []), key=lambda r: r['time'], reverse=True)[:rows - 2]
+        for i, r in enumerate(recent):
+            when = datetime.fromtimestamp(r['time']).strftime('%m-%d %H:%M')
+            self.put(top + 1 + i, left_w + 2, f"{when}  ×{r['count']:<2} ")
+            self.put(top + 1 + i, left_w + 21, f"{r['source']:<4}", self.green if r['source'] == 'web' else self.blue)
+            self.put(top + 1 + i, left_w + 26, '♪' if r['sound'] else '·', self.yellow if r['sound'] else curses.A_DIM)
+            self.put(top + 1 + i, left_w + 28, r['client'], curses.A_DIM)
+        if not recent:
+            self.put(top + 1, left_w + 2, 'No dings yet.', curses.A_DIM)
+
+
+def main(win, args):
+    screen, collector = Screen(win), Collector(args.url)
+    win.timeout(int(args.interval * 1000))
+    data = collector.collect()
+    while True:
+        screen.draw(data, args.interval)
+        key = win.getch()
+        if key in (ord('q'), ord('Q'), 27):
+            return
+        if key != curses.KEY_RESIZE:
+            data = collector.collect()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('-i', '--interval', type=float, default=5, help='Seconds between updates (default: 5)')
+    parser.add_argument('--url', default='http://localhost/api/stats', help='Bell Slapper stats URL')
+    cli_args = parser.parse_args()
+    locale.setlocale(locale.LC_ALL, '')
+    os.environ.setdefault('ESCDELAY', '25')
+    curses.wrapper(main, cli_args)
