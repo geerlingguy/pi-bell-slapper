@@ -156,7 +156,7 @@ class Screen:
             peak = max(n for _, n in hourly) or 1
             col_w = max(1, (w - 4) // len(hourly))
             for i, (start, n) in enumerate(hourly):
-                eighths = round(n / peak * graph_h * 8)
+                eighths = round(n / max(peak, graph_h) * graph_h * 8)  # At least one row per ding
                 for row in range(graph_h):
                     level = min(8, max(0, eighths - row * 8))
                     if level:
