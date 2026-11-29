@@ -15,7 +15,7 @@ from datetime import datetime
 BARS = ' ▁▂▃▄▅▆▇█'
 SLOW_EVERY = 30  # Seconds between the costlier checks (journal, iw).
 MATCH_SECONDS = 15  # How long an email match stays shown.
-HOURS = 12  # Hours shown in the graph.
+HOURS = 12  # Minimum hours shown in the graph.
 
 
 def read(path):
@@ -167,16 +167,15 @@ class Screen:
     def draw_graph(self, d, w, graph_h):
         stats = d['stats'] or {}
         slot = -(-HOURS * 3600 // (w - 4) // 60) * 60  # Seconds per column, whole minutes
-        cols = HOURS * 3600 // slot
+        cols = min(w - 4, 86400 // slot)  # Fill the width; the server keeps 24 hours
         first = (int(time.time()) // slot - cols + 1) * slot
         counts = bucket(stats.get('minutes', []), first, slot, cols)
-        total = sum(counts)
-        self.box(7, 0, graph_h + 4, w, f'dings · {total} in {HOURS}h · {slot // 60} min/column · '
-                                       f'queued {stats.get("queued", "?")}')
+        total, peak = sum(counts), max(counts) or 1
+        self.box(7, 0, graph_h + 4, w, f'dings · {total} in {round(cols * slot / 3600)}h · max {peak} · '
+                                       f'{slot // 60} min/column · queued {stats.get("queued", "?")}')
         if d['stats_error']:
             self.put(8, 2, f"Bell server unreachable: {d['stats_error']}", self.red)
             return
-        peak = max(counts) or 1
         for i, n in enumerate(counts):
             eighths = round(n / peak * graph_h * 8)
             for row in range(graph_h):
@@ -185,8 +184,6 @@ class Screen:
             if not eighths:
                 self.put(8 + graph_h - 1, 2 + i, BARS[8], curses.A_DIM)  # Marks each column's width
         self.draw_labels(8 + graph_h, first, slot, cols)
-        if total:
-            self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
 
     def draw_labels(self, y, first, slot, cols):
         for hour in range(-(-first // 10800) * 10800, first + cols * slot, 10800):  # Every 3 hours
