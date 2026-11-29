@@ -112,6 +112,19 @@ Settings and uploaded sounds are stored in `/var/lib/bell-slapper`. Uploads must
 
 > To test without a Pi, run `./server.py --port 8080 --dry-run`.
 
+### Monitoring with belltop
+
+`belltop` is a btop-style terminal dashboard, installed by the install script. Run it on the Pi (over SSH):
+
+```
+belltop          # updates every 5 seconds
+belltop -i 2     # every 2 seconds
+```
+
+It shows CPU, memory, temperature, WiFi network and signal, a dings-per-hour graph for the last 24 hours, the ding queue, whether `bell-slapper` and `bell-slapper-email` are running (with the email checker's latest log line), and the most recent dings with their source (`web` or `api`) and whether sound played (♪). Press `q` to quit.
+
+To stay light on the Pi Zero, it reads system stats from `/proc`, gets bell data from `GET /api/stats`, and only checks the journal and WiFi network name every 30 seconds.
+
 ### Adding WiFi networks
 
 Raspberry Pi OS uses NetworkManager, which joins whichever saved network is in range. To add one:
@@ -131,7 +144,7 @@ The bell will never ding more than once per second. Ding requests are queued and
 | Request | Description |
 | --- | --- |
 | `GET /api/status` | Current settings, available sounds, volume, and number of queued ding requests. |
-| `GET /api/stats` | Dings per hour for the last 24 hours, as `[hour start (Unix time), dings]` pairs (shown as a chart in the web UI). |
+| `GET /api/stats` | Dings per hour for the last 24 hours, as `[hour start (Unix time), dings]` pairs (shown as a chart in the web UI), the queue length, and the 20 most recent dings. |
 | `POST /api/ding` | Ding the bell. Optional parameters: `count` (1-10), `interval` (1-10 seconds), `sound` (`true` to play the selected sound after each ding), `sound_name`. |
 | `PUT /api/settings` | Update `interval`, `sound`, and/or `volume` (0-100). |
 | `POST /api/sounds?name=file.mp3` | Upload a sound (raw file as the request body). |
