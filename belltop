@@ -75,6 +75,15 @@ class Collector:
         return d
 
 
+def bucket(minutes, first, slot, cols):
+    """Sum per-minute counts into `cols` slots of `slot` seconds starting at `first`."""
+    counts = [0] * cols
+    for minute, n in minutes:
+        if minute >= first:
+            counts[(minute - first) // slot] += n
+    return counts
+
+
 class Screen:
     def __init__(self, win):
         self.win = win
@@ -147,24 +156,31 @@ class Screen:
 
     def draw_graph(self, d, w, graph_h):
         stats = d['stats'] or {}
-        hourly = stats.get('hourly', [])[-HOURS:]
-        total = sum(n for _, n in hourly)
-        self.box(7, 0, graph_h + 4, w, f'dings per hour · {total} in {HOURS}h · queued {stats.get("queued", "?")}')
+        slot = -(-HOURS * 3600 // (w - 4) // 60) * 60  # Seconds per column, whole minutes
+        cols = HOURS * 3600 // slot
+        first = (int(time.time()) // slot - cols + 1) * slot
+        counts = bucket(stats.get('minutes', []), first, slot, cols)
+        total = sum(counts)
+        self.box(7, 0, graph_h + 4, w, f'dings · {total} in {HOURS}h · {slot // 60} min/column · '
+                                       f'queued {stats.get("queued", "?")}')
         if d['stats_error']:
             self.put(8, 2, f"Bell server unreachable: {d['stats_error']}", self.red)
-        elif hourly:
-            peak = max(n for _, n in hourly) or 1
-            col_w = max(1, (w - 4) // len(hourly))
-            for i, (start, n) in enumerate(hourly):
-                eighths = round(n / peak * graph_h * 8)
-                for row in range(graph_h):
-                    level = min(8, max(0, eighths - row * 8))
-                    if level:
-                        self.put(8 + graph_h - 1 - row, 2 + i * col_w, BARS[level] * max(1, col_w - 1), self.blue)
-                if i % 3 == 0:
-                    self.put(8 + graph_h, 2 + i * col_w, datetime.fromtimestamp(start).strftime('%-I%p').lower())
-            if total:
-                self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
+            return
+        peak = max(counts) or 1
+        for i, n in enumerate(counts):
+            eighths = round(n / peak * graph_h * 8)
+            for row in range(graph_h):
+                if eighths > row * 8:
+                    self.put(8 + graph_h - 1 - row, 2 + i, BARS[min(8, eighths - row * 8)], self.blue)
+        self.draw_labels(8 + graph_h, first, slot, cols)
+        if total:
+            self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
+
+    def draw_labels(self, y, first, slot, cols):
+        for hour in range(-(-first // 10800) * 10800, first + cols * slot, 10800):  # Every 3 hours
+            col = (hour - first) // slot
+            if col < cols - 3:
+                self.put(y, 2 + col, datetime.fromtimestamp(hour).strftime('%-I%p').lower())
 
     def draw_bottom(self, d, h, w, top):
         stats = d['stats'] or {}
@@ -210,4 +226,7 @@ if __name__ == '__main__':
     cli_args = parser.parse_args()
     locale.setlocale(locale.LC_ALL, '')
     os.environ.setdefault('ESCDELAY', '25')
-    curses.wrapper(main, cli_args)
+    try:
+        curses.wrapper(main, cli_args)
+    except KeyboardInterrupt:
+        pass
