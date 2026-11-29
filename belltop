@@ -14,6 +14,7 @@ from datetime import datetime
 
 BARS = ' ▁▂▃▄▅▆▇█'
 SLOW_EVERY = 30  # Seconds between the costlier checks (journal, iw).
+MATCH_SECONDS = 15  # How long an email match stays shown.
 HOURS = 12  # Hours shown in the graph.
 
 
@@ -37,6 +38,8 @@ class Collector:
         self.url = url
         self.cpu_prev = None
         self.slow_at = 0
+        self.email_lines = []
+        self.last_match, self.match_until = None, 0
         self.data = {}
 
     def cpu_percent(self):
@@ -68,10 +71,17 @@ class Collector:
                          for name in ('bell-slapper', 'bell-slapper-email')}
         if time.monotonic() >= self.slow_at:
             self.slow_at = time.monotonic() + SLOW_EVERY
-            d['email_log'] = run('journalctl', '-u', 'bell-slapper-email', '-n', '1', '-o', 'cat', '-q')
+            self.email_lines = run('journalctl', '-u', 'bell-slapper-email', '-n', '20', '-o', 'short-unix',
+                                   '-q').splitlines()
+            matches = [line for line in self.email_lines if ': Match: ' in line]
+            if matches and matches[-1] != self.last_match:
+                self.last_match, self.match_until = matches[-1], time.monotonic() + MATCH_SECONDS
             ssid = [line.split(':', 1)[1].strip() for line in run('iw', 'dev', 'wlan0', 'link').splitlines()
                     if line.strip().startswith('SSID:')]
             d['ssid'] = ssid[0] if ssid else None
+        # Show a match briefly, then the latest status line (e.g. "Watching INBOX").
+        lines = [line for line in self.email_lines if time.monotonic() < self.match_until or ': Match: ' not in line]
+        d['email_log'] = (lines or self.email_lines or [''])[-1].split(': ', 1)[-1]
         return d
 
 
@@ -172,6 +182,8 @@ class Screen:
             for row in range(graph_h):
                 if eighths > row * 8:
                     self.put(8 + graph_h - 1 - row, 2 + i, BARS[min(8, eighths - row * 8)], self.blue)
+            if not eighths:
+                self.put(8 + graph_h - 1, 2 + i, '■', curses.A_DIM)  # Marks each column's width
         self.draw_labels(8 + graph_h, first, slot, cols)
         if total:
             self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
