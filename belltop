@@ -163,12 +163,13 @@ class Screen:
                         self.put(8 + graph_h - 1 - row, 2 + i * col_w, BARS[level] * max(1, col_w - 1), self.blue)
                 if i % 3 == 0:
                     self.put(8 + graph_h, 2 + i * col_w, datetime.fromtimestamp(start).strftime('%-I%p').lower())
-            self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
+            if total:
+                self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
 
     def draw_bottom(self, d, h, w, top):
         stats = d['stats'] or {}
         rows = h - top
-        left_w = min(40, w // 2)
+        left_w = max(w // 2, w - 48)  # Recent dings rows need about 46 columns; services get the rest.
         self.box(top, 0, rows, left_w, 'services')
         for i, (name, state) in enumerate(d['services'].items()):
             color = {'active': self.green, 'activating': self.yellow, 'reloading': self.yellow}.get(state, self.red)
