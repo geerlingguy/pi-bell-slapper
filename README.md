@@ -121,7 +121,7 @@ belltop          # updates every 5 seconds
 belltop -i 2     # every 2 seconds
 ```
 
-It shows CPU, memory, temperature, WiFi network and signal, a dings-per-hour graph for the last 24 hours, the ding queue, whether `bell-slapper` and `bell-slapper-email` are running (with the email checker's latest log line), and the most recent dings with their source (`web` or `api`) and whether sound played (♪). Press `q` to quit.
+It shows CPU, memory, temperature, WiFi network and signal, a dings-per-hour graph for the last 12 hours, the ding queue, whether `bell-slapper` and `bell-slapper-email` are running (with the email checker's latest log line), and the most recent dings with their source (`web` or `api`) and whether sound played (♪). Press `q` to quit.
 
 To stay light on the Pi Zero, it reads system stats from `/proc`, gets bell data from `GET /api/stats`, and only checks the journal and WiFi network name every 30 seconds.
 

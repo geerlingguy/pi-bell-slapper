@@ -14,6 +14,7 @@ from datetime import datetime
 
 BARS = ' ▁▂▃▄▅▆▇█'
 SLOW_EVERY = 30  # Seconds between the costlier checks (journal, iw).
+HOURS = 12  # Hours shown in the graph.
 
 
 def read(path):
@@ -146,9 +147,9 @@ class Screen:
 
     def draw_graph(self, d, w, graph_h):
         stats = d['stats'] or {}
-        hourly = stats.get('hourly', [])
+        hourly = stats.get('hourly', [])[-HOURS:]
         total = sum(n for _, n in hourly)
-        self.box(7, 0, graph_h + 4, w, f'dings per hour · {total} in 24h · queued {stats.get("queued", "?")}')
+        self.box(7, 0, graph_h + 4, w, f'dings per hour · {total} in {HOURS}h · queued {stats.get("queued", "?")}')
         if d['stats_error']:
             self.put(8, 2, f"Bell server unreachable: {d['stats_error']}", self.red)
         elif hourly:
@@ -160,7 +161,7 @@ class Screen:
                     level = min(8, max(0, eighths - row * 8))
                     if level:
                         self.put(8 + graph_h - 1 - row, 2 + i * col_w, BARS[level] * max(1, col_w - 1), self.blue)
-                if i % 6 == 0:
+                if i % 3 == 0:
                     self.put(8 + graph_h, 2 + i * col_w, datetime.fromtimestamp(start).strftime('%-I%p').lower())
             self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
 
