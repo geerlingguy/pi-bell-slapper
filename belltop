@@ -104,11 +104,12 @@ class Screen:
             curses.init_pair(i, color, -1)
         self.cyan, self.green, self.yellow, self.red, self.blue = (curses.color_pair(i) for i in range(1, 6))
 
-    def put(self, y, x, text, attr=0):
+    def put(self, y, x, text, attr=0, right=None):
         h, w = self.win.getmaxyx()
-        if 0 <= y < h and x < w:
+        right = min(w, right or w)  # Text is cut off at column `right`.
+        if 0 <= y < h and x < right:
             try:
-                self.win.addstr(y, x, text[:max(0, w - x)], attr)
+                self.win.addstr(y, x, text[:right - x], attr)
             except curses.error:
                 pass  # Writing the bottom-right cell moves the cursor off-screen; the text is still drawn.
 
@@ -199,18 +200,24 @@ class Screen:
         for i, (name, state) in enumerate(d['services'].items()):
             color = {'active': self.green, 'activating': self.yellow, 'reloading': self.yellow}.get(state, self.red)
             self.put(top + 1 + i, 2, '●', color)
-            self.put(top + 1 + i, 4, f'{name:<20}{state or "unknown"}')
-        self.put(top + 4, 2, 'email checker:', curses.A_DIM)
-        self.put(top + 5, 2, (d.get('email_log') or 'no log lines')[:left_w - 4])
+            self.put(top + 1 + i, 4, f'{name:<19}{state or "unknown"}', right=left_w - 1)
+        if rows > 6:
+            self.put(top + 4, 2, 'email checker:', curses.A_DIM)
+            self.put(top + 5, 2, d.get('email_log') or 'no log lines', right=left_w - 2)
 
+        self.draw_recent(stats, top, rows, left_w, w)
+
+    def draw_recent(self, stats, top, rows, left_w, w):
         self.box(top, left_w, rows, w - left_w, 'recent dings')
         recent = sorted(stats.get('recent', []), key=lambda r: r['time'], reverse=True)[:rows - 2]
+        edge = w - 1
         for i, r in enumerate(recent):
             when = datetime.fromtimestamp(r['time']).strftime('%m-%d %H:%M')
-            self.put(top + 1 + i, left_w + 2, f"{when}  ×{r['count']:<2} ")
-            self.put(top + 1 + i, left_w + 21, f"{r['source']:<4}", self.green if r['source'] == 'web' else self.blue)
-            self.put(top + 1 + i, left_w + 26, '♪' if r['sound'] else '·', self.yellow if r['sound'] else curses.A_DIM)
-            self.put(top + 1 + i, left_w + 28, r['client'], curses.A_DIM)
+            y = top + 1 + i
+            self.put(y, left_w + 2, f"{when}  ×{r['count']:<2} ", right=edge)
+            self.put(y, left_w + 21, f"{r['source']:<4}", self.green if r['source'] == 'web' else self.blue, edge)
+            self.put(y, left_w + 26, '♪' if r['sound'] else '·', self.yellow if r['sound'] else curses.A_DIM, edge)
+            self.put(y, left_w + 28, r['client'], curses.A_DIM, edge)
         if not recent:
             self.put(top + 1, left_w + 2, 'No dings yet.', curses.A_DIM)
 
