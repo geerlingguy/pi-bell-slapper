@@ -183,7 +183,7 @@ class Screen:
                 if eighths > row * 8:
                     self.put(8 + graph_h - 1 - row, 2 + i, BARS[min(8, eighths - row * 8)], self.blue)
             if not eighths:
-                self.put(8 + graph_h - 1, 2 + i, '■', curses.A_DIM)  # Marks each column's width
+                self.put(8 + graph_h - 1, 2 + i, BARS[8], curses.A_DIM)  # Marks each column's width
         self.draw_labels(8 + graph_h, first, slot, cols)
         if total:
             self.put(8, w - len(f'max {peak}') - 3, f'max {peak}', curses.A_DIM)
