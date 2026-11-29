@@ -61,6 +61,7 @@ class DingStats:
     def __init__(self):
         self.lock = threading.Lock()
         self.hours = {}
+        self.minutes = {}  # Per-minute counts, for belltop
         self.recent = collections.deque(maxlen=20)  # Latest ding requests, for belltop
         threading.Thread(target=self._load_journal, daemon=True).start()
 
@@ -70,9 +71,11 @@ class DingStats:
                                 'source': source, 'client': client})
 
     def add(self, count=1, when=None):
-        hour = int((when or time.time()) // 3600) * 3600
+        minute = int((when or time.time()) // 60) * 60
+        hour = minute // 3600 * 3600
         with self.lock:
             self.hours[hour] = self.hours.get(hour, 0) + count
+            self.minutes[minute] = self.minutes.get(minute, 0) + count
 
     def hourly(self):
         """[[hour start (Unix time), dings], ...] for the last 24 hours, oldest first."""
@@ -81,6 +84,13 @@ class DingStats:
         with self.lock:
             self.hours = {h: c for h, c in self.hours.items() if h >= start}
             return [[h, self.hours.get(h, 0)] for h in range(start, now + 1, 3600)]
+
+    def by_minute(self):
+        """[[minute start (Unix time), dings], ...] for minutes with dings in the last 24 hours."""
+        start = time.time() - 86400
+        with self.lock:
+            self.minutes = {m: c for m, c in self.minutes.items() if m >= start}
+            return sorted(self.minutes.items())
 
     def _load_journal(self):
         try:
@@ -344,7 +354,8 @@ class Handler(BaseHTTPRequestHandler):
             stats = app['stats']
             with stats.lock:
                 recent = list(stats.recent)
-            return self.send_json({'hourly': stats.hourly(), 'queued': app['bell'].pending(), 'recent': recent})
+            return self.send_json({'hourly': stats.hourly(), 'minutes': stats.by_minute(),
+                                   'queued': app['bell'].pending(), 'recent': recent})
         if self.url_path in STATIC:
             return self.send_static(self.url_path)
         raise ApiError(404, 'Not found.')
